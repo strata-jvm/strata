@@ -37,8 +37,12 @@ class StoreContractTest {
     @TempDir Path dir;
     final String run = "t" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
 
-    StrataSettings settings(String db) {
+    StrataSettings settings(String db) { return settings(db, 0); }
+
+    StrataSettings settings(String db, int historyKeep) {
         Map<String, Object> cfg = new HashMap<>(Map.of(
+                "strata.store.history.keep", historyKeep,
+                "strata.store.jdbc.history-table", run + "_history",
                 "strata.store.kind", "jdbc",
                 "strata.store.jdbc.table", run + "_state",
                 "strata.store.jdbc.journal-table", run + "_journal",
@@ -59,8 +63,10 @@ class StoreContractTest {
 
     interface Body { void run(StateStore store) throws Exception; }
 
-    void withStore(String db, Body body) throws Exception {
-        StrataSettings s = settings(db);
+    void withStore(String db, Body body) throws Exception { withStore(db, 0, body); }
+
+    void withStore(String db, int historyKeep, Body body) throws Exception {
+        StrataSettings s = settings(db, historyKeep);
         try (ExecutorService io = s.newStoreExecutor(); var store = StateStores.create(s, io)) {
             body.run(store);
         }
@@ -180,6 +186,39 @@ class StoreContractTest {
                 var y = CompletableFuture.supplyAsync(() -> join(store.acquireLease(name, "y", ttl)));
                 assertTrue(x.join() ^ y.join(), "round " + round + ": exactly one holder");
             }
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "postgres"})
+    void historyKeepsTheNewestVersionsWithTheirCommands(String db) throws Exception {
+        withStore(db, 3, store -> {
+            assertEquals(3, store.historyKept());
+            long rev = 0;
+            for (int i = 1; i <= 5; i++) {
+                rev = join(store.commit("o", "1", rev, new Commit(("{\"n\":" + i + "}").getBytes(), null, null, null, null, List.of(), List.of(), "step" + i)));
+            }
+            var h = join(store.history("o", "1", 10));
+            assertEquals(List.of(5L, 4L, 3L), h.stream().map(io.strata.spi.HistoryEntry::revision).toList(), "the newest 3, newest first");
+            assertEquals(List.of("step5", "step4", "step3"), h.stream().map(io.strata.spi.HistoryEntry::command).toList());
+            assertEquals("{\"n\":4}", new String(h.get(1).state()));
+            assertEquals(2, join(store.history("o", "1", 2)).size(), "limit");
+
+            // A stale writer adds nothing: the version and its history go in one transaction.
+            final long stale = rev - 1;
+            assertThrows(CompletionException.class, () -> join(store.commit("o", "1", stale, new Commit("{}".getBytes(), null, null, null, null, List.of(), List.of(), "late"))));
+            assertEquals(5L, join(store.history("o", "1", 1)).get(0).revision());
+            assertTrue(join(store.history("o", "other", 10)).isEmpty());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "postgres"})
+    void withoutHistoryNothingIsKept(String db) throws Exception {
+        withStore(db, store -> {
+            assertEquals(0, store.historyKept());
+            join(store.commit("o", "1", 0, Commit.state("{}".getBytes())));
+            assertTrue(join(store.history("o", "1", 10)).isEmpty());
         });
     }
 }

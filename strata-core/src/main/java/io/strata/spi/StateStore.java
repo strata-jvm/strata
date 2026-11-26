@@ -50,6 +50,16 @@ public interface StateStore extends AutoCloseable {
         return unsupported("record invocations, keys or timers");
     }
 
+    // ---- history (strata.store.history.keep) ----
+
+    /** How many past versions per entity this store keeps; 0 when history is off. */
+    default int historyKept() { return 0; }
+
+    /** An entity's past versions, newest first, at most {@code limit}. Empty when history is off. */
+    default CompletionStage<List<HistoryEntry>> history(String type, String id, int limit) {
+        return java.util.concurrent.CompletableFuture.completedFuture(List.of());
+    }
+
     // ---- leases (one holder at a time; used to decide which side of a split cluster stays up) ----
 
     /**

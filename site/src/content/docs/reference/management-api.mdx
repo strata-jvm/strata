@@ -14,6 +14,7 @@ to make it read-only.
 | `GET /strata/types` | Entity types, commands with parameter and result schemas, routes |
 | `GET /strata/types/{type}/entities?after=&limit=` | Stored and in-memory entities, paged by id |
 | `GET /strata/types/{type}/entities/{id}` | State, revision, whether it's in memory |
+| `GET /strata/types/{type}/entities/{id}/history?limit=` | Past versions, newest first: revision, time, command, state. Empty unless `strata.store.history.keep` is set |
 | `POST /strata/types/{type}/entities/{id}/{command}` | Run a command (JSON in, JSON out); honours `Idempotency-Key` |
 | `GET /strata/events?after=&type=&id=` | Recent events on this node; `type=cluster` for nodes joining, unreachable, reachable, downed, removed |
 | `GET /strata/metrics` | Prometheus text: commands by outcome, latency, commits, live entities, resumed and stalled |

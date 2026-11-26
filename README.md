@@ -141,7 +141,9 @@ An alpha: the core is built and tested, not yet run in production.
 - Publishing: the release workflow is ready ([release.yml](.github/workflows/release.yml)); the first
   release waits on the Maven Central and Gradle Plugin Portal accounts. Until then:
   `./gradlew publishToMavenLocal`.
-- Keeping each entity's full history, and operations on it (interrupt, cancel, revert).
+- Entity history: past versions are kept when `strata.store.history.keep` is set; viewing them in
+  Stratum, reading an entity "as of" a time, reverting, and interrupting or cancelling a command
+  are still to come.
 - Long waits inside one command (`sleep` for days), Temporal-style; Strata uses timers and commands.
 - Wasm entities (on [Endive](https://github.com/bytecodealliance/endive)).
 

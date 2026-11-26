@@ -18,6 +18,16 @@ public final class InMemoryStateStore implements StateStore {
     private record Outcome(byte[] bytes, Instant at) {}
     private final ConcurrentHashMap<String, Journal> journals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Outcome> outcomes = new ConcurrentHashMap<>();
+    private final int historyKeep;
+    private final ConcurrentHashMap<String, java.util.ArrayDeque<HistoryEntry>> history = new ConcurrentHashMap<>();
+
+    public InMemoryStateStore() { this(0); }
+
+    /** @param historyKeep past versions per entity to keep (strata.store.history.keep); 0 keeps none */
+    public InMemoryStateStore(int historyKeep) {
+        if (historyKeep < 0) throw new IllegalArgumentException("strata.store.history.keep can't be negative: " + historyKeep);
+        this.historyKeep = historyKeep;
+    }
 
     @Override
     public CompletionStage<Optional<StoredState>> load(String type, String id) {
@@ -74,8 +84,8 @@ public final class InMemoryStateStore implements StateStore {
 
     @Override
     public CompletionStage<Long> commit(String type, String id, long expectedRevision, Commit c) {
-        // Plain commands take the lock-free path; only invocations, keys and timers need the lock.
-        if (c.plain()) {
+        // Plain commands take the lock-free path; invocations, keys, timers and history need the lock.
+        if (c.plain() && historyKeep == 0) {
             return c.state() == null ? CompletableFuture.completedFuture(expectedRevision) : save(type, id, expectedRevision, c.state());
         }
         return commitLocked(type, id, expectedRevision, c);
@@ -95,12 +105,25 @@ public final class InMemoryStateStore implements StateStore {
             written = rev + 1;
             data.put(k, new StoredState(written, c.state().clone()));
             updated.put(k, Instant.now());
+            if (historyKeep > 0) {
+                var h = history.computeIfAbsent(k, x -> new java.util.ArrayDeque<>());
+                h.addFirst(new HistoryEntry(written, Instant.now(), c.command(), c.state().clone()));
+                while (h.size() > historyKeep) h.removeLast();
+            }
         }
         if (c.key() != null) outcomes.put(k + "\0" + c.key(), new Outcome(c.outcome().clone(), Instant.now()));
         if (c.keepAfter() != null) outcomes.entrySet().removeIf(e -> e.getKey().startsWith(k + "\0") && e.getValue().at().isBefore(c.keepAfter()));
         for (Timer t : c.schedule()) timers.put(t.id(), new Claimed(t, null, null));
         for (String tid : c.cancel()) timers.remove(tid);
         return CompletableFuture.completedFuture(written);
+    }
+
+    @Override public int historyKept() { return historyKeep; }
+
+    @Override
+    public synchronized CompletionStage<List<HistoryEntry>> history(String type, String id, int limit) {
+        var h = history.get(type + "/" + id);
+        return CompletableFuture.completedFuture(h == null ? List.of() : h.stream().limit(Math.max(0, limit)).toList());
     }
 
     // ---- leases ----
@@ -176,6 +199,8 @@ public final class InMemoryStateStore implements StateStore {
 
     public static final class Provider implements StateStoreProvider {
         @Override public String kind() { return "memory"; }
-        @Override public StateStore create(StrataSettings settings, Executor io) { return new InMemoryStateStore(); }
+        @Override public StateStore create(StrataSettings settings, Executor io) {
+            return new InMemoryStateStore(settings.config().getInt("strata.store.history.keep"));
+        }
     }
 }

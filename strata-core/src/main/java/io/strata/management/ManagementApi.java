@@ -33,6 +33,7 @@ import java.util.concurrent.CompletionStage;
  * GET  /types                                  entity types, commands, schemas, routes
  * GET  /types/{type}/entities?after=&limit=    stored and live entities
  * GET  /types/{type}/entities/{id}             state, revision, whether it is in memory
+ * GET  /types/{type}/entities/{id}/history     past versions, newest first (strata.store.history.keep)
  * POST /types/{type}/entities/{id}/{command}   run a command (JSON argument → JSON result)
  * GET  /events?after=&limit=&type=&id=         recent events on this node
  * GET  /metrics                                Prometheus text format
@@ -97,6 +98,7 @@ public final class ManagementApi {
                 EntityType<?> type = type(seg.get(1));
                 if (get && seg.size() == 3) return entities(type, query);
                 if (get && seg.size() == 4) return entity(type, seg.get(3));
+                if (get && seg.size() == 5 && seg.get(4).equals("history")) return history(type, seg.get(3), query);
                 if (method.equalsIgnoreCase("POST") && seg.size() == 5) return invoke(type, seg.get(3), seg.get(4), body, idempotencyKey);
             }
             return done(error(404, "no management endpoint " + method + " " + path));
@@ -203,6 +205,25 @@ public final class ManagementApi {
             out.set("items", items);
             out.put("next", page.size() == limit ? page.getLast() : null);
             return ok(out);
+        }).exceptionally(err -> error(RouteTable.status(err), RouteTable.message(err)));
+    }
+
+    private CompletionStage<Response> history(EntityType<?> type, String id, Map<String, String> query) {
+        var store = runtime.introspection().store();
+        return store.history(type.name(), id, limit(query)).thenApply(entries -> {
+            ObjectNode o = json.createObjectNode();
+            o.put("type", type.name());
+            o.put("id", id);
+            o.put("kept", store.historyKept());
+            var items = o.putArray("items");
+            for (var e : entries) {
+                ObjectNode i = items.addObject();
+                i.put("revision", e.revision());
+                i.put("at", e.at().toString());
+                if (e.command() == null) i.putNull("command"); else i.put("command", e.command());
+                i.set("state", tree(e.state()));
+            }
+            return ok(o);
         }).exceptionally(err -> error(RouteTable.status(err), RouteTable.message(err)));
     }
 

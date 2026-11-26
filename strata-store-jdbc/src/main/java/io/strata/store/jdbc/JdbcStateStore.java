@@ -33,7 +33,8 @@ import java.util.concurrent.Executor;
  * Connections come from a HikariCP pool sized by {@code strata.store.jdbc.pool}.
  */
 public final class JdbcStateStore implements StateStore {
-    private final String url, table, journal, results, timersTable, leasesTable;
+    private final String url, table, journal, results, timersTable, leasesTable, historyTable;
+    private final int historyKeep;
     private final int maxKeyLength;
     private final com.zaxxer.hikari.HikariDataSource pool;
     private final int timeoutSeconds, maxIdLength;
@@ -47,6 +48,14 @@ public final class JdbcStateStore implements StateStore {
     }
 
     JdbcStateStore(Config c, int maxIdLength, int maxKeyLength, Executor io) {
+        this(c, maxIdLength, maxKeyLength, 0, io);
+    }
+
+    /** @param historyKeep past versions per entity to keep (strata.store.history.keep); 0 keeps none */
+    JdbcStateStore(Config c, int maxIdLength, int maxKeyLength, int historyKeep, Executor io) {
+        if (historyKeep < 0) throw new IllegalArgumentException("strata.store.history.keep can't be negative: " + historyKeep);
+        this.historyKeep = historyKeep;
+        this.historyTable = identifier(c, "history-table");
         this.maxIdLength = maxIdLength;
         this.maxStateBytes = c.getBytes("max-state-bytes");
         this.url = c.getString("url");
@@ -104,6 +113,11 @@ public final class JdbcStateStore implements StateStore {
                 + "claimed_by VARCHAR(256), claimed_until TIMESTAMP, created_at TIMESTAMP NOT NULL)");
         create(leasesTable, c -> "CREATE TABLE IF NOT EXISTS " + leasesTable
                 + " (name VARCHAR(256) NOT NULL PRIMARY KEY, owner VARCHAR(512) NOT NULL, expires_at TIMESTAMP NOT NULL)");
+        if (historyKeep > 0) {
+            create(historyTable, c -> "CREATE TABLE IF NOT EXISTS " + historyTable + " (" + keyCols
+                    + "revision BIGINT NOT NULL, state " + blobType(c) + " NOT NULL, command VARCHAR(256), committed_at TIMESTAMP NOT NULL, "
+                    + "PRIMARY KEY (entity_type, entity_id, revision))");
+        }
     }
 
     private interface Ddl { String sql(Connection c) throws SQLException; }
@@ -204,6 +218,41 @@ public final class JdbcStateStore implements StateStore {
         }, io);
     }
 
+    /** Adds this version to the history and drops versions older than the newest {@code historyKeep}. */
+    private void keepVersion(Connection c, String type, String id, long revision, Commit cm, Timestamp now) throws SQLException {
+        try (var ps = c.prepareStatement("INSERT INTO " + historyTable + " (entity_type, entity_id, revision, state, command, committed_at) VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setQueryTimeout(timeoutSeconds);
+            ps.setString(1, type);
+            ps.setString(2, id);
+            ps.setLong(3, revision);
+            ps.setBytes(4, cm.state());
+            if (cm.command() == null) ps.setNull(5, java.sql.Types.VARCHAR); else ps.setString(5, cm.command());
+            ps.setTimestamp(6, now);
+            ps.executeUpdate();
+        }
+        try (var ps = prepare(c, "DELETE FROM " + historyTable + " WHERE entity_type = ? AND entity_id = ? AND revision <= ?", type, id, revision - historyKeep)) {
+            ps.executeUpdate();
+        }
+    }
+
+    @Override public int historyKept() { return historyKeep; }
+
+    @Override
+    public CompletionStage<List<io.strata.spi.HistoryEntry>> history(String type, String id, int limit) {
+        if (historyKeep == 0 || limit <= 0) return CompletableFuture.completedFuture(List.of());
+        return async("read history of " + type + "/" + id, c -> {
+            try (var ps = prepare(c, "SELECT revision, committed_at, command, state FROM " + historyTable
+                    + " WHERE entity_type = ? AND entity_id = ? ORDER BY revision DESC", type, id)) {
+                ps.setMaxRows(limit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<io.strata.spi.HistoryEntry> out = new ArrayList<>();
+                    while (rs.next()) out.add(new io.strata.spi.HistoryEntry(rs.getLong(1), rs.getTimestamp(2).toInstant(), rs.getString(3), rs.getBytes(4)));
+                    return out;
+                }
+            }
+        });
+    }
+
     private PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
         PreparedStatement ps = c.prepareStatement(sql);
         ps.setQueryTimeout(timeoutSeconds);
@@ -286,7 +335,7 @@ public final class JdbcStateStore implements StateStore {
 
     @Override
     public CompletionStage<Long> commit(String type, String id, long expectedRevision, Commit cm) {
-        if (cm.plain()) {
+        if (cm.plain() && historyKeep == 0) {   // with history, the version goes in the same transaction
             return cm.state() == null ? CompletableFuture.completedFuture(expectedRevision) : save(type, id, expectedRevision, cm.state());
         }
         return async("commit " + type + "/" + id, c -> {
@@ -311,6 +360,7 @@ public final class JdbcStateStore implements StateStore {
                     }
                     if (rows != 1) throw new StaleRevisionException(type, id, expectedRevision);
                     written = expectedRevision + 1;
+                    if (historyKeep > 0) keepVersion(c, type, id, written, cm, now);
                 } else if (expectedRevision > 0) {
                     // No new state, but still fence: only the current owner may commit.
                     try (var ps = prepare(c, "SELECT revision FROM " + table + " WHERE entity_type = ? AND entity_id = ?", type, id);
@@ -503,7 +553,7 @@ public final class JdbcStateStore implements StateStore {
         @Override
         public StateStore create(StrataSettings settings, Executor io) {
             return new JdbcStateStore(settings.config().getConfig("strata.store.jdbc"), settings.maxIdLength(),
-                    settings.config().getInt("strata.durability.max-key-length"), io);
+                    settings.config().getInt("strata.durability.max-key-length"), settings.config().getInt("strata.store.history.keep"), io);
         }
     }
 }

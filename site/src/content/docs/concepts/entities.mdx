@@ -41,3 +41,19 @@ CounterClient.of(strata, "alice").add(5);              // CompletionStage<Long>
 CounterClient.of(strata, "alice").blocking().add(5);   // long, waiting for it
 CounterClient.of(strata, "alice").withIdempotencyKey("req-7").add(5);  // a retry won't add twice
 ```
+
+## History
+
+Strata keeps an entity's current state. To also keep its past versions, set how many:
+
+```hocon
+strata.store.history.keep = 20        # or STRATA_HISTORY_KEEP=20; 0 (the default) keeps none
+```
+
+Each committed change then also stores its revision, time, the command that made it, and the
+state, **in the same transaction** as the state itself, so history never disagrees with the entity.
+Older versions are removed as new ones come. Read them from the
+[management API](../../reference/management-api/)
+(`GET /strata/types/{type}/entities/{id}/history`) or in Stratum. Entities that don't change keep
+no history; ephemeral entities have none.
+

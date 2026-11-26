@@ -265,7 +265,7 @@ final class EntityActor<S> {
         byte[] newState = reply.changed() ? type.encodeState(deps.codec(), reply.state()) : null;
         byte[] outcome = inv.key() == null ? null : okOutcome(result);
         long commitStarted = System.nanoTime();
-        return await(deps.store().commit(type.name(), id, revision, new Commit(newState, invocationId, inv.key(), outcome, keepAfter(), schedule, cancel)), (rev, err) -> {
+        return await(deps.store().commit(type.name(), id, revision, new Commit(newState, invocationId, inv.key(), outcome, keepAfter(), schedule, cancel, inv.command())), (rev, err) -> {
             long now = System.nanoTime();
             if (err == null) {
                 if (newState != null) {

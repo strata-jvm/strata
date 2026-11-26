@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** The management API over HTTP, as the strata CLI and Stratum use it. */
 class ManagementApiTest {
     @TempDir Path dir;
-    HttpClient http = HttpClient.newHttpClient();
+    HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     final ObjectMapper json = new ObjectMapper();
 
     StrataRuntime start(Map<String, Object> extra) {
@@ -31,9 +31,11 @@ class ManagementApiTest {
                 "strata.pekko.system.pekko.remote.artery.canonical.port", 0,
                 "strata.store.jdbc.url", "jdbc:h2:file:" + dir.resolve("db")));
         cfg.putAll(extra);
-        // A fresh client per node: a new node can get the previous one's port, and a pooled
+        // HTTP/1.1, as the CLI and Stratum speak (the JDK otherwise tries an h2c upgrade on the first
+        // request, and retries only GETs when that connection is reset). A fresh client per node: a
+        // new node can get the previous one's port, and a pooled
         // connection to the closed server would fail.
-        http = HttpClient.newHttpClient();
+        http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         return Strata.start(ConfigFactory.parseMap(cfg).withFallback(ConfigFactory.load()).resolve());
     }
 
@@ -137,6 +139,30 @@ class ManagementApiTest {
         }
         try (var strata = start(Map.of("strata.management.enabled", false))) {
             assertEquals(404, call(strata, "GET", "/strata/info", null, null).statusCode());
+        }
+    }
+
+    @Test
+    void keepsPastVersionsWhenHistoryIsOn() throws Exception {
+        try (var strata = start(Map.of("strata.store.history.keep", 3))) {
+            for (int i = 0; i < 4; i++) {
+                var r = call(strata, "POST", "/strata/types/counter/entities/h/add", "10", null);
+                assertEquals(200, r.statusCode(), r.body());
+            }
+            JsonNode h = get(strata, "/strata/types/counter/entities/h/history");
+            assertEquals(3, h.get("kept").asInt());
+            var revisions = new java.util.ArrayList<Integer>();
+            var counts = new java.util.ArrayList<Integer>();
+            h.get("items").forEach(e -> { revisions.add(e.get("revision").asInt()); counts.add(e.at("/state/count").asInt()); });
+            assertEquals(java.util.List.of(4, 3, 2), revisions, "newest first, the oldest dropped");
+            assertEquals(java.util.List.of(40, 30, 20), counts, "each version's state as it was");
+            assertEquals("add", h.at("/items/0/command").asText());
+            assertEquals(1, get(strata, "/strata/types/counter/entities/h/history?limit=1").get("items").size());
+        }
+        try (var strata = start(Map.of())) {
+            JsonNode h = get(strata, "/strata/types/counter/entities/h/history");
+            assertEquals(0, h.get("kept").asInt(), "off by default");
+            assertEquals(0, h.get("items").size());
         }
     }
 }

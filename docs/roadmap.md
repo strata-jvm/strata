@@ -34,6 +34,12 @@ Ideas that don't pass stay under "Ideas to weigh separately", not in the plan.
   `scripts/check-release.py` checks a bundle against Central's rules; `release.yml` publishes on a
   `v*` tag (or dry-runs from the Actions tab). The first release waits on the accounts below.
 
+- **Entity history, first part** (2026-11-26): `strata.store.history.keep` (`STRATA_HISTORY_KEEP`,
+  default 0 = off). Each change's revision, time, command and state are written in the commit's
+  transaction; the oldest drop off. `GET …/entities/{id}/history`. Tested on H2, PostgreSQL 17,
+  the memory store and over HTTP. Still to come: the Stratum view, then flashback ("as of") and
+  revert.
+
 ## Next, in order
 
 1. **Entity history: archive and flashback.** Keep the journal and earlier state versions instead
