@@ -41,6 +41,9 @@ pub enum Endpoint {
     Entities { entity_type: String, after: Option<String>, limit: Option<u32> },
     #[serde(rename_all = "camelCase")]
     Entity { entity_type: String, id: String },
+    /// Past versions, newest first (empty unless the node sets `strata.store.history.keep`).
+    #[serde(rename_all = "camelCase")]
+    History { entity_type: String, id: String, limit: Option<u32> },
     #[serde(rename_all = "camelCase")]
     Events { after: Option<u64>, entity_type: Option<String>, id: Option<String>, limit: Option<u32> },
     Metrics,
@@ -129,6 +132,12 @@ impl Strata {
                 name("entity type", entity_type)?;
                 name("entity id", id)?;
                 self.url(&["types", entity_type, "entities", id], &[])
+            }
+            Endpoint::History { entity_type, id, limit } => {
+                name("entity type", entity_type)?;
+                name("entity id", id)?;
+                let q: Vec<(&str, String)> = limit.map(|l| vec![("limit", l.to_string())]).unwrap_or_default();
+                self.url(&["types", entity_type, "entities", id, "history"], &q)
             }
             Endpoint::Events { after, entity_type, id, limit } => {
                 let mut q = vec![];
@@ -219,6 +228,11 @@ mod tests {
         let u = s.endpoint_url(&Endpoint::Events { after: Some(7), entity_type: Some("cart".into()), id: None, limit: None }).unwrap();
         assert_eq!(u.as_str(), "http://localhost:8080/strata/events?after=7&type=cart");
         assert!(s.endpoint_url(&Endpoint::Entity { entity_type: "".into(), id: "x".into() }).is_err());
+        let u = s.endpoint_url(&Endpoint::History { entity_type: "cart".into(), id: "a/b".into(), limit: Some(5) }).unwrap();
+        assert_eq!(u.as_str(), "http://localhost:8080/strata/types/cart/entities/a%2Fb/history?limit=5");
+        // The shape Stratum's UI sends.
+        let e: Endpoint = serde_json::from_str(r#"{"kind":"history","entityType":"cart","id":"x","limit":null}"#).unwrap();
+        assert_eq!(s.endpoint_url(&e).unwrap().as_str(), "http://localhost:8080/strata/types/cart/entities/x/history");
     }
 
     #[test]
