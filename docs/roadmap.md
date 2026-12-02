@@ -149,6 +149,29 @@ servers; Axon is event-sourcing focused; Orleans is .NET. An open-source, librar
 durable-entities runtime on Pekko for Java, Kotlin, Scala and Clojure is the opening. The main
 risk is maturity (alpha, no production users), more than any feature.
 
+### The business layer: Terrane (decided 2026-12-02)
+
+Strata manages state and is not tied to users or workflows: it knows entities, commands, state
+and time. What applications with users share lives in **Terrane**, a separate private repo
+(`strata-jvm/terrane`, Maven group `io.github.strata-jvm.terrane`): identity, organisations and
+roles (a user's role within an organisation), who may do what, lifecycles and approvals, audit
+retention, a public API. It uses only Strata's public API; until Strata is published it builds
+against the sources (`includeBuild`).
+
+- Permissions are checked in Terrane before a command reaches an entity. When a change must
+  record who made it, the user is part of the command, so Strata's history keeps it. Strata gets
+  no caller identity or authorization hook.
+- Terrane starts as one application, a small controls-and-issues slice (GRC, from public
+  standards such as OSCAL): a control runs on a timer, a failed assessment creates an issue once
+  even through a crash, the issue escalates when overdue, a different person closes it. Pieces
+  move into shared modules only when that application needs them.
+- What it will likely ask of Strata (each still goes through "How an idea gets in"): `@Indexed`
+  queries for its lists, and history "as of" a time.
+- Kept for later, in Terrane, not Strata: a business language (YAML lifecycles, a checking
+  compiler), an ontology of business primitives, simulation, bitemporal history.
+- Business: open core (Apache-2.0 Strata, possibly paid Terrane modules and apps). Before any of
+  it, check employment IP terms; never reuse a former employer's code, schemas or material.
+
 ### Ideas to weigh separately (from a brainstorm, not decided)
 
 - Entities composed from capabilities (memory, a model, tools, a budget, a goal), an
