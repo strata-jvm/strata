@@ -11,6 +11,12 @@
   --layer-head: #8a94a3;
   --layer-effect: #c4862f;
   --layer-fail: #d4574b;
+  /* The architecture stack: Strata, then the layers people build on it. */
+  --layer-strata: #2fa68b;
+  --layer-platform: #4f83c4;
+  --layer-domain: #8b5cf6;
+  --layer-apps: #c4862f;
+  --layer-base: #7d8794;
 }
 :root[data-theme='light'] {
   --sl-color-accent-low: #d4f2ea;

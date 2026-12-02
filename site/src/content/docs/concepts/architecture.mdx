@@ -1,0 +1,95 @@
+---
+title: Architecture
+description: Where Strata sits in an application, what it owns, and what it leaves to the layers you build on it.
+---
+
+import Layers from '../../../components/Layers.astro';
+
+Strata is the **state layer** of an application: it keeps each business entity's state safe,
+ordered and durable, and finishes what a crash interrupts. It isn't coupled to anything above it:
+it doesn't know users, roles, organisations or workflows. Those belong to the layers you build on
+top, which is what keeps Strata small and lets very different applications share it.
+
+## Where Strata sits
+
+<Layers
+  label="Layers of an application built on Strata"
+  layers={[
+    { title: 'Applications', tone: 'apps', yours: true,
+      note: 'What people use. Examples:',
+      chips: ['Orders & checkout', 'Payments', 'Bookings', 'Subscriptions', 'Compliance & audit', 'Vendor management'] },
+    { title: 'Domain', tone: 'domain', yours: true,
+      note: 'Your entities: plain classes with state and commands.',
+      chips: ['Order', 'Account', 'Wallet', 'Booking', 'Control', 'Issue'] },
+    { title: 'Business platform (optional)', tone: 'platform', yours: true,
+      note: 'What many applications share. Small apps skip it and use a gateway or Spring Security instead.',
+      chips: ['Login & identity', 'Orgs & roles', 'Who may do what', 'Lifecycles & approvals', 'Audit retention', 'Public API'] },
+    { title: 'Strata', tone: 'strata', strong: true,
+      note: 'Domain-free: entities, commands, state and time.',
+      chips: ['Entities & state', 'One command at a time', 'Recorded calls', 'Durable timers', 'Revisions & fencing', 'History', 'Cluster & failover', 'The seal'] },
+    { title: 'Foundation', tone: 'base',
+      chips: ['JVM 21+', 'Apache Pekko', 'PostgreSQL', 'Kubernetes (optional)'] },
+  ]}
+  caption="Dashed: layers you build, on top of Strata. Strata never calls up into them."
+/>
+
+## What Strata owns, and what it leaves
+
+| Strata owns | The layers above own |
+|---|---|
+| Each entity's state, its revision, and committing it before every reply | What the state *means* to the business |
+| One command at a time per entity, anywhere in the cluster | Who may run which command, and why |
+| Calls to services and other entities, recorded so they're never repeated | Which outside systems exist, and their credentials |
+| Durable timers that fire once, through restarts | Business calendars, deadlines and SLAs |
+| Past versions of an entity, when `strata.store.history.keep` is set | What counts as audit evidence, and how long to keep it |
+| Moving entities when a node dies; one side surviving a network split | Users, logins, organisations and roles |
+
+Strata's HTTP routes and management API are for services and operators. In an application with
+users, they sit behind the business platform or a gateway, which authenticates people and decides
+what each may do; Strata doesn't.
+
+## Inside Strata
+
+<Layers
+  label="Strata's modules"
+  layers={[
+    { title: 'Your code', tone: 'domain', yours: true,
+      chips: ['@Entity classes', '@Command / @Query', '@Inject services', '@Provides'] },
+    { title: 'API and checks', tone: 'strata',
+      note: 'strata-core and strata-processor: no Pekko, no Spring.',
+      chips: ['Entity API & Ctx', 'The seal', 'Recording & replay', 'Generated clients', 'Settings'] },
+    { title: 'Runtime', tone: 'strata', strong: true,
+      note: 'strata-pekko, plus strata-http or the Spring Boot starter.',
+      chips: ['Cluster sharding', 'One actor per entity', 'Timers', 'Split-brain lease', 'Routes', 'Management API'] },
+    { title: 'Store', tone: 'strata',
+      note: 'strata-store-jdbc: one transaction per command.',
+      chips: ['State & revision', 'Journal', 'Idempotency keys', 'Timers', 'Leases', 'History'] },
+    { title: 'Database', tone: 'base', chips: ['PostgreSQL', 'H2 for development', 'Memory for tests'] },
+  ]}
+  caption="Tools around it: the Gradle plugin (build, image, Kubernetes), the strata CLI, and Stratum (a desktop app that watches nodes)."
+/>
+
+## A command, end to end
+
+1. A request reaches an entity's route (or another entity calls it) and is sent to the one node that
+   owns that entity.
+2. The entity runs the command alone: no other command on it runs at the same time.
+3. Each call it makes to a service or another entity is recorded as it happens.
+4. The new state, the end of the record and the reply's idempotency key are committed in one
+   database transaction, and only then does the caller get its answer.
+5. If the node dies before step 4, another node loads the entity and finishes the command, answering
+   the calls already made from the record. [Step through it](../durable-invocations/).
+
+## Building a platform on Strata
+
+The parts in the blue layer are what most applications with users end up needing. Build them once,
+above Strata, and every application gets them:
+
+- **Identity and permissions** at the edge: the platform authenticates the caller and checks what
+  they may do before it sends a command to an entity.
+- **Lifecycles** (an issue moving from open to closed, an order from placed to shipped) are commands
+  and timers on entities; the platform can describe them once and generate them.
+- **Audit** builds on Strata's history: the platform decides retention and what each change records.
+
+Keep business meaning out of Strata and Strata out of the business layer's way: an entity should
+read like the business, and the platform should never need to know how a node recovers.

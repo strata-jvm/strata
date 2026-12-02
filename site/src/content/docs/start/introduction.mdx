@@ -12,7 +12,7 @@ crash, even `kill -9`, loses nothing that was acknowledged.
 
 Commands that reach the outside world (charge a card, send an email, call another entity) are
 **recorded** as they run. If a node dies in the middle of one, the next node to load that entity
-finishes the command, answering already-made calls from the record. Effects happen once.
+finishes the command, answering already-made calls from the record instead of making them again.
 
 What makes that safe is **the seal**: Strata checks the entity's bytecode at start, and refuses
 code that could reach the outside world any other way than through its injected services and
@@ -38,6 +38,7 @@ code that could reach the outside world any other way than through its injected 
 ## Next steps
 
 <CardGrid>
+  <LinkCard title="Architecture" description="Where Strata sits in an application, and what it leaves to the layers you build on it." href="../../concepts/architecture/" />
   <LinkCard title="Quick start" description="An entity running, and surviving a restart, in four steps." href="../../start/quick-start/" />
   <LinkCard title="Watch a crash being survived" description="Step through a command resumed on another node." href="../../concepts/durable-invocations/" />
 </CardGrid>

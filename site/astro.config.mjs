@@ -25,7 +25,7 @@ export default defineConfig({
               { label: 'Start here', items: ['start/introduction', 'start/quick-start', 'start/shop'] },
               {
                 label: 'How Strata works',
-                items: ['concepts/entities', 'concepts/the-seal', 'concepts/durable-invocations', 'concepts/other-entities',
+                items: ['concepts/architecture', 'concepts/entities', 'concepts/the-seal', 'concepts/durable-invocations', 'concepts/other-entities',
                   'concepts/timers', 'concepts/upgrades', 'concepts/clusters'],
               },
             ],
