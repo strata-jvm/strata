@@ -13,6 +13,23 @@ public interface StrataRuntime extends Entities, AutoCloseable {
     @Override
     <S> EntityRef<S> ref(EntityType<S> type, String id);
 
+    /**
+     * A query over a registered type's indexed fields ({@link io.strata.annotation.Indexed}).
+     * Throws if the type isn't registered or has no indexed fields.
+     */
+    <S> Query<S> query(EntityType<S> type);
+
+    /** As {@link #query(EntityType)}, for the registered type whose state is {@code stateType} (an {@code @Entity} class). */
+    default <S> Query<S> query(Class<S> stateType) {
+        for (EntityType<?> t : types()) {
+            if (t.stateType() == stateType) {
+                @SuppressWarnings("unchecked") EntityType<S> typed = (EntityType<S>) t;
+                return query(typed);
+            }
+        }
+        throw new IllegalArgumentException(stateType.getName() + " isn't a registered entity type");
+    }
+
     StrataSettings settings();
 
     /** Where entities' {@code @Inject} fields come from. */

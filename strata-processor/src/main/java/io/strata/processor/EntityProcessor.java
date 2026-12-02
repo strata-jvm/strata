@@ -109,9 +109,17 @@ public final class EntityProcessor extends AbstractProcessor {
 
     private record Injected(String field, TypeMirror type, String name) {}
 
+    /** An @Indexed state field and the class literal of its type ({@code long.class}, {@code a.b.Status.class}). */
+    private record IndexedField(String field, String classLiteral) {}
+
+    /** Types an @Indexed field may have (see Index.Kind.of). */
+    private static final Set<String> INDEXABLE = Set.of("java.lang.String", "java.util.UUID", "java.lang.Long", "java.lang.Integer",
+            "java.lang.Short", "java.lang.Byte", "java.lang.Double", "java.lang.Float", "java.lang.Boolean", "java.math.BigDecimal",
+            "java.math.BigInteger", "java.time.Instant", "java.time.OffsetDateTime", "java.time.ZonedDateTime", "java.time.LocalDate");
+
     private record Model(TypeElement type, String pkg, String stateType, String entityClass, String clientClass,
                          String name, Durability durability, String mount, List<Op> ops, List<Injected> injected,
-                         int version, Map<Integer, String> migrations) {}
+                         int version, Map<Integer, String> migrations, List<IndexedField> indexed) {}
 
     /** The @Inject annotation on a field (Strata's or jakarta.inject's), or null. */
     private static String injectName(VariableElement f) {
@@ -121,6 +129,22 @@ public final class EntityProcessor extends AbstractProcessor {
             if (((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().contentEquals("jakarta.inject.Inject")) return "";
         }
         return null;
+    }
+
+    /** The class literal for an @Indexed field's type, or Invalid if it can't be indexed. */
+    private String indexableLiteral(VariableElement f) throws Invalid {
+        TypeMirror t = f.asType();
+        if (t.getKind().isPrimitive()) {
+            if (t.getKind() == javax.lang.model.type.TypeKind.CHAR) throw new Invalid(f, "@Indexed field \"" + f.getSimpleName() + "\" can't be a char: use a String");
+            return t + ".class";
+        }
+        if (t instanceof javax.lang.model.type.DeclaredType d) {
+            TypeElement el = (TypeElement) d.asElement();
+            String name = el.getQualifiedName().toString();
+            if (el.getKind() == ElementKind.ENUM || INDEXABLE.contains(name)) return processingEnv.getElementUtils().getBinaryName(el).toString().replace('$', '.') + ".class";
+        }
+        throw new Invalid(f, "@Indexed field \"" + f.getSimpleName() + "\" is a " + t + ", which can't be indexed: use a string, enum, UUID, "
+                + "number, boolean, BigDecimal, Instant, OffsetDateTime, ZonedDateTime or LocalDate");
     }
 
     private Model model(Element e) throws Invalid {
@@ -138,9 +162,16 @@ public final class EntityProcessor extends AbstractProcessor {
         if (!hasNoArgCtor) throw new Invalid(e, "needs a non-private constructor without parameters (it creates the initial state)");
 
         List<Injected> injected = new ArrayList<>();
+        List<IndexedField> indexed = new ArrayList<>();
         for (VariableElement f : ElementFilter.fieldsIn(processingEnv.getElementUtils().getAllMembers(type))) {
             Set<Modifier> fm = f.getModifiers();
             String inject = injectName(f);
+            if (f.getAnnotation(io.strata.annotation.Indexed.class) != null) {
+                if (inject != null || fm.contains(Modifier.STATIC) || fm.contains(Modifier.TRANSIENT)) {
+                    throw new Invalid(f, "@Indexed field \"" + f.getSimpleName() + "\" must be state: not static, transient or injected");
+                }
+                indexed.add(new IndexedField(f.getSimpleName().toString(), indexableLiteral(f)));
+            }
             if (inject != null) {
                 if (fm.contains(Modifier.STATIC) || fm.contains(Modifier.FINAL) || fm.contains(Modifier.PRIVATE)) {
                     throw new Invalid(f, "@Inject field \"" + f.getSimpleName() + "\" must be a non-private, non-final instance field (Strata sets it)");
@@ -246,7 +277,7 @@ public final class EntityProcessor extends AbstractProcessor {
         String base = flatName(type);
         return new Model(type, pkg.isUnnamed() ? "" : pkg.getQualifiedName().toString(), type.getQualifiedName().toString(),
                 base + option(ENTITY_SUFFIX_OPTION, DEFAULT_ENTITY_SUFFIX), base + option(CLIENT_SUFFIX_OPTION, DEFAULT_CLIENT_SUFFIX),
-                name, durability, mount, ops, injected, version, migrations);
+                name, durability, mount, ops, injected, version, migrations, indexed);
     }
 
     // ---- generated sources --------------------------------------------------------------------
@@ -279,6 +310,9 @@ public final class EntityProcessor extends AbstractProcessor {
             b.append(" };\n            })\n");
         }
         if (m.mount() != null) b.append("            .mount(").append(literal(m.mount())).append(")\n");
+        for (IndexedField f : m.indexed()) {
+            b.append("            .index(").append(literal(f.field())).append(", ").append(f.classLiteral()).append(")\n");
+        }
         if (m.version() > 1) {
             b.append("            .version(").append(m.version()).append(")\n");
             m.migrations().forEach((from, method) -> b.append("            .migrate(").append(from).append(", ").append(s).append("::").append(method).append(")\n"));

@@ -57,3 +57,6 @@ Older versions are removed as new ones come. Read them from the
 (`GET /strata/types/{type}/entities/{id}/history`) or in Stratum. Entities that don't change keep
 no history; ephemeral entities have none.
 
+To find entities by their fields ("open tickets for billing, soonest first"), mark those fields
+`@Indexed` and [query](../queries/) them.
+

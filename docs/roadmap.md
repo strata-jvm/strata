@@ -40,6 +40,14 @@ Ideas that don't pass stay under "Ideas to weigh separately", not in the plan.
   the memory store and over HTTP. Still to come: the Stratum view, then flashback ("as of") and
   revert.
 
+- **Queries over indexed fields** (2026-12-02): `@Indexed` state fields (strings, enums, UUIDs,
+  numbers, booleans, decimals, times, dates); `runtime.query(Ticket.class).where(...).orderBy(...)`.
+  Values are written to a per-type index table in the commit's transaction, so queries are
+  always current, and are filled in for state stored before a field was indexed.
+  `strata.query.default-limit` / `max-limit`. Tested on H2, the memory store and through a node
+  (PostgreSQL in CI). Asked for by Terrane's issue lists. `strata-core` now declares Jackson's
+  java.time module itself instead of getting it through Pekko.
+
 ## Next, in order
 
 1. **Entity history, the rest.** Past versions are kept (see Done); still to come: the History view
@@ -50,11 +58,7 @@ Ideas that don't pass stay under "Ideas to weigh separately", not in the plan.
    microservices.
 3. **Durable calls between Strata services.** One line, with the idempotency key derived
    automatically, like entity-to-entity calls inside one app.
-4. **Queries: indexed fields, then projections.** "List unpaid orders over €100" can't be asked
-   today: state is one serialized blob per row. Design (see the notes below): fields marked
-   `@Indexed` are written to real columns in the same transaction as the state, so queries
-   (`strata.query(Order.class).where(...)`) are always current; projections into separate tables
-   for reports and joins.
+4. **Projections** for reports and joins across types (indexed fields are done, see Done).
 5. **Observability exporters.** Optional modules: `strata-opentelemetry` (traces and metrics),
    `strata-micrometer` (Spring). Plus a setting to switch collection off, not only serving.
 

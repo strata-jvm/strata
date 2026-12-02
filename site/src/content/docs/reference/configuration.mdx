@@ -27,7 +27,9 @@ Runtime, entities, HTTP, management, durability, timers, the seal.
 | `strata.store.kind` | `"memory"` | `STRATA_STORE` | Which StateStore to use (see StateStoreProvider): "memory" or "jdbc". |
 | `strata.store.executor` | `"virtual"` |  | Executor for blocking store I/O: "virtual" (one virtual thread per task) or "fixed". |
 | `strata.store.fixed-threads` | `16` |  | Thread count when executor = "fixed". |
-| `strata.store.history.keep` | `0` | `STRATA_HISTORY_KEEP` |  |
+| `strata.store.history.keep` | `0` | `STRATA_HISTORY_KEEP` | Past versions of each entity to keep (revision, time, command, state), written in the same transaction as the state; older ones are removed as new ones come. 0 keeps none. |
+| `strata.query.default-limit` | `100` | `STRATA_QUERY_DEFAULT_LIMIT` | Results when a query sets no limit. |
+| `strata.query.max-limit` | `1000` | `STRATA_QUERY_MAX_LIMIT` | The most a query may ask for. |
 | `strata.services.discover` | `true` |  | Create every @Provides class on the classpath (listed by strata-processor). |
 | `strata.services.classes` | `[]` |  | More service classes to create, by name (e.g. Scala classes compiled without the processor). |
 | `strata.durability.result-retention` | `24h` |  | Keep the outcome of a request with an idempotency key this long. |
@@ -101,6 +103,7 @@ The JDBC store.
 | `strata.store.jdbc.timers-table` | `"strata_timers"` |  |  |
 | `strata.store.jdbc.leases-table` | `"strata_leases"` |  |  |
 | `strata.store.jdbc.history-table` | `"strata_history"` |  | Past versions of entities, when strata.store.history.keep > 0 (created only then). |
+| `strata.store.jdbc.index-table-prefix` | `"strata_index_"` |  | Indexed fields (@Indexed) of a type live in their own table, named this prefix plus the type (e.g. strata_index_issue), with one indexed column per field. Created only for such types. |
 | `strata.store.jdbc.create-schema` | `true` |  | Create the tables on start if they don't exist. Turn off when migrations own the schema. |
 | `strata.store.jdbc.max-state-bytes` | `1048576` |  | Largest state, in bytes, the created column holds on databases that need a size (H2). PostgreSQL uses BYTEA, which has no fixed limit. |
 | `strata.store.jdbc.statement-timeout` | `10s` |  | Seconds a single statement may take before it's cancelled. |

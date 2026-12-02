@@ -76,6 +76,7 @@ public final class EntityType<S> {
     private final Class<?> source;
     private final int version;
     private final Map<Integer, java.util.function.UnaryOperator<Map<String, Object>>> migrations;
+    private final Map<String, Class<?>> indexes;
 
     private EntityType(Builder<S> b) {
         this.name = b.name;
@@ -95,10 +96,14 @@ public final class EntityType<S> {
         this.source = b.source;
         this.version = b.version;
         this.migrations = Map.copyOf(b.migrations);
+        this.indexes = Collections.unmodifiableMap(new LinkedHashMap<>(b.indexes));
         for (int v = 1; v < version; v++) {
             if (!migrations.containsKey(v)) throw new IllegalArgumentException("Entity type " + name + " is version " + version + " but has no migration from version " + v);
         }
     }
+
+    /** Indexed state fields (queries can filter and sort by them), by name, with their Java types. Empty for most types. */
+    public Map<String, Class<?>> indexes() { return indexes; }
 
     /** The version of this type's state shape (1 unless migrations were added). */
     public int version() { return version; }
@@ -228,6 +233,7 @@ public final class EntityType<S> {
         private Class<?> source;
         private int version = 1;
         private final Map<Integer, java.util.function.UnaryOperator<Map<String, Object>>> migrations = new java.util.HashMap<>();
+        private final Map<String, Class<?>> indexes = new LinkedHashMap<>();
 
         private Builder(String name, Class<S> stateType) {
             if (!EntityTypeNames.valid(name)) {
@@ -236,6 +242,17 @@ public final class EntityType<S> {
             }
             this.name = name;
             this.stateType = Objects.requireNonNull(stateType, "stateType");
+        }
+
+        /**
+         * Index a state field so queries can filter and sort by it ({@code @Indexed} does this for
+         * annotated classes). {@code fieldType} is the field's Java type; see {@link io.strata.annotation.Indexed}
+         * for the types that can be indexed.
+         */
+        public Builder<S> index(String field, Class<?> fieldType) {
+            io.strata.spi.Index.Kind.of(fieldType);   // refuses types that can't be indexed
+            if (indexes.put(field, fieldType) != null) throw new IllegalArgumentException("field " + field + " of " + name + " is indexed twice");
+            return this;
         }
 
         public Builder<S> initial(Supplier<S> initial) { this.initial = initial; return this; }

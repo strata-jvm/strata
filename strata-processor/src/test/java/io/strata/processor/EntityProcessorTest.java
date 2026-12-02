@@ -134,6 +134,36 @@ class EntityProcessorTest {
     }
 
     @Test
+    void indexedFieldsAreListedOnTheTypeAndCheckedAtCompileTime() throws Exception {
+        var r = compile("p.Ticket", """
+                package p;
+                import io.strata.annotation.*;
+                @Entity
+                public class Ticket {
+                    public enum Status { OPEN, CLOSED }
+                    @Indexed Status status;
+                    @Indexed private String team;
+                    @Indexed long priority;
+                    @Indexed java.time.Instant due;
+                    String note;
+                    @Command public void open(String t) { team = t; status = Status.OPEN; }
+                }
+                """);
+        assertTrue(r.ok(), r.errors());
+        String entity = Files.readString(r.out().resolve("p/TicketEntity.java"));
+        assertTrue(entity.contains(".index(\"status\", p.Ticket.Status.class)"), entity);
+        assertTrue(entity.contains(".index(\"team\", java.lang.String.class)"), entity);
+        assertTrue(entity.contains(".index(\"priority\", long.class)"), entity);
+        assertTrue(entity.contains(".index(\"due\", java.time.Instant.class)"), entity);
+        assertFalse(entity.contains("\"note\""), entity);
+
+        assertRejected("@Entity public class E { @Indexed java.util.List<String> tags; @Command public void a() {} }", "can't be indexed");
+        assertRejected("@Entity public class E { @Indexed char c; @Command public void a() {} }", "can't be a char");
+        assertRejected("@Entity public class E { @Indexed transient String s; @Command public void a() {} }", "must be state");
+        assertRejected("@Entity public class E { @Indexed static String s; @Command public void a() {} }", "must be state");
+    }
+
+    @Test
     void generatedNamesAreConfigurable() throws Exception {
         var r = compile("p.Counter", "package p; import io.strata.annotation.*; @Entity public class Counter { int n; @Command public int inc() { return ++n; } }",
                 "-Astrata.entitySuffix=Type", "-Astrata.clientSuffix=Ref");

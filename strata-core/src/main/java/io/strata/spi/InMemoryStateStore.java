@@ -120,6 +120,52 @@ public final class InMemoryStateStore implements StateStore {
 
     @Override public int historyKept() { return historyKeep; }
 
+    // ---- queries over indexed fields: values are read from the state on each query ----
+
+    private final ConcurrentHashMap<String, Index> indexes = new ConcurrentHashMap<>();
+
+    @Override
+    public void index(Index index) { indexes.put(index.type(), index); }
+
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public CompletionStage<List<Found>> query(String type, IndexQuery q) {
+        Index index = indexes.get(type);
+        if (index == null) return CompletableFuture.failedFuture(new IllegalArgumentException(type + " has no indexed fields"));
+        record Row(String id, StoredState state, java.util.Map<String, Object> values) {}
+        String prefix = type + "/";
+        List<Row> rows = new java.util.ArrayList<>();
+        for (var e : data.entrySet()) {
+            if (!e.getKey().startsWith(prefix)) continue;
+            var values = index.values().apply(e.getValue().state());
+            boolean all = true;
+            for (IndexQuery.Condition w : q.where()) {
+                Object v = values.get(w.field());
+                boolean ok = switch (w.op()) {
+                    case EQ -> java.util.Objects.equals(v, w.value());
+                    case NE -> w.value() == null ? v != null : v != null && !v.equals(w.value());
+                    case IN -> v != null && ((List<?>) w.value()).contains(v);
+                    case LT, LE, GT, GE -> {
+                        if (v == null) yield false;
+                        int c = ((Comparable) v).compareTo(w.value());
+                        yield switch (w.op()) { case LT -> c < 0; case LE -> c <= 0; case GT -> c > 0; default -> c >= 0; };
+                    }
+                };
+                if (!ok) { all = false; break; }
+            }
+            if (all) rows.add(new Row(e.getKey().substring(prefix.length()), e.getValue(), values));
+        }
+        java.util.Comparator<Row> byId = java.util.Comparator.comparing(Row::id);
+        java.util.Comparator<Row> order = byId;
+        if (q.orderBy() != null) {
+            java.util.Comparator<Comparable> natural = q.descending() ? java.util.Comparator.<Comparable>reverseOrder() : java.util.Comparator.<Comparable>naturalOrder();
+            order = java.util.Comparator.<Row, Comparable>comparing(r -> (Comparable) r.values().get(q.orderBy()),
+                    java.util.Comparator.nullsLast(natural)).thenComparing(byId);
+        }
+        return CompletableFuture.completedFuture(rows.stream().sorted(order).skip(q.offset()).limit(q.limit())
+                .map(r -> new Found(r.id(), r.state().revision(), r.state().state().clone())).toList());
+    }
+
     @Override
     public synchronized CompletionStage<List<HistoryEntry>> history(String type, String id, int limit) {
         var h = history.get(type + "/" + id);

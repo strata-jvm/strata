@@ -60,6 +60,19 @@ public interface StateStore extends AutoCloseable {
         return java.util.concurrent.CompletableFuture.completedFuture(List.of());
     }
 
+    // ---- queries over indexed fields (@Indexed) ----
+
+    /**
+     * Keep {@code index}'s values for its type from now on, in the same transaction as each
+     * commit, and fill them in for state already stored. Called when a type with indexed fields
+     * is registered, before any of its entities runs. Stores that can't query ignore it, and
+     * {@link #query} says so.
+     */
+    default void index(Index index) {}
+
+    /** Stored entities of {@code type} matching {@code q}, in its order. The type must have been {@link #index indexed}. */
+    default CompletionStage<List<Found>> query(String type, IndexQuery q) { return unsupported("query indexed fields"); }
+
     // ---- leases (one holder at a time; used to decide which side of a split cluster stays up) ----
 
     /**

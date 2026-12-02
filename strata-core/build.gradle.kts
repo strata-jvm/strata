@@ -6,6 +6,8 @@ dependencies {
     api(libs.typesafe.config)
     api(libs.jackson.databind)
     implementation(libs.jackson.jdk8)
+    // Instant, Duration and the rest of java.time in state and arguments (not left to Pekko to bring).
+    implementation(libs.jackson.jsr310)
     implementation(libs.asm) // reads entity bytecode for the seal (strata.seal)
 
     testImplementation(platform(libs.junit.bom))

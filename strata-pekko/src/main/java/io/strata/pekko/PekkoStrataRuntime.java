@@ -5,6 +5,7 @@ import io.strata.EntityRef;
 import com.typesafe.config.Config;
 import io.strata.Ctx;
 import io.strata.Durability;
+import io.strata.spi.Index;
 import io.strata.Entities;
 import io.strata.durability.RecordedEntities;
 import io.strata.durability.RuntimeCtx;
@@ -232,6 +233,9 @@ public final class PekkoStrataRuntime implements StrataRuntime {
             }
         };
         EntityType.Bound<S> check = type.bind(forType); // fail before registering if a service is missing
+        if (!type.indexes().isEmpty() && type.durability(settings) != Durability.PERSISTENT) {
+            throw new StrataException(Kind.INVALID_ARGUMENT, "Entity type \"" + type.name() + "\" has indexed fields but isn't persistent: only stored state can be queried");
+        }
         // Commands may block (services, other entities) unless the entity only uses Ctx.
         boolean offThread = requested.stream().anyMatch(c -> c != Ctx.class);
         synchronized (types) {
@@ -241,6 +245,8 @@ public final class PekkoStrataRuntime implements StrataRuntime {
                 throw new StrataException("A different entity type named \"" + type.name() + "\" is already registered");
             }
         }
+        // Indexed fields: the store keeps their values from now on (and fills them in for stored state).
+        if (!type.indexes().isEmpty()) store.index(Index.of(type, codec));
         // Services were looked up once above; a missing one failed registration (and so startup).
         EntityType.Bound<S> bound = check;
         var deps = new EntityActor.Deps<>(codec, store, type.durability(settings), settings.passivateAfter(), pekko.stashCapacity(), observability, bound,
@@ -267,6 +273,25 @@ public final class PekkoStrataRuntime implements StrataRuntime {
             throw new StrataException(Kind.INVALID_ARGUMENT, "Entity id must be 1-" + settings.maxIdLength() + " characters (strata.entity.max-id-length): " + id);
         }
         return new Ref<>((EntityType<S>) r.type(), id, sharding.entityRefFor(r.key(), id));
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <S> io.strata.Query<S> query(EntityType<S> type) {
+        Registered<?> r;
+        synchronized (types) { r = types.get(type.name()); }
+        if (r == null) throw new StrataException(Kind.NOT_FOUND, "Entity type \"" + type.name() + "\" isn't registered; call register() first");
+        EntityType<S> registered = (EntityType<S>) r.type();
+        if (registered.indexes().isEmpty()) {
+            throw new StrataException(Kind.INVALID_ARGUMENT, "Entity type \"" + type.name() + "\" has no indexed fields; mark fields @Indexed to query them");
+        }
+        Map<String, Index.Kind> fields = new LinkedHashMap<>();
+        registered.indexes().forEach((name, javaType) -> fields.put(name, Index.Kind.of(javaType)));
+        Config q = settings.config().getConfig("strata.query");
+        return new io.strata.Query<>(type.name(), fields, q.getInt("default-limit"), q.getInt("max-limit"),
+                iq -> store.query(type.name(), iq).thenApply(found -> found.stream()
+                        .map(f -> new io.strata.Query.Match<>(f.id(), f.revision(), registered.decodeState(codec, f.state())))
+                        .toList()));
     }
 
     @Override

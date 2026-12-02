@@ -12,6 +12,9 @@ import io.strata.spi.Pending;
 import io.strata.spi.Timer;
 import io.strata.spi.StoredEntry;
 import io.strata.spi.StoredState;
+import io.strata.spi.Found;
+import io.strata.spi.Index;
+import io.strata.spi.IndexQuery;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -35,6 +38,11 @@ import java.util.concurrent.Executor;
 public final class JdbcStateStore implements StateStore {
     private final String url, table, journal, results, timersTable, leasesTable, historyTable;
     private final int historyKeep;
+    private final String indexTablePrefix;
+    private final boolean createSchema;
+    /** Indexed types (@Indexed): their index, table and one column per field, in field order. */
+    private record IndexTable(Index index, String table, List<String> columns) {}
+    private final java.util.Map<String, IndexTable> indexes = new java.util.concurrent.ConcurrentHashMap<>();
     private final int maxKeyLength;
     private final com.zaxxer.hikari.HikariDataSource pool;
     private final int timeoutSeconds, maxIdLength;
@@ -56,6 +64,8 @@ public final class JdbcStateStore implements StateStore {
         if (historyKeep < 0) throw new IllegalArgumentException("strata.store.history.keep can't be negative: " + historyKeep);
         this.historyKeep = historyKeep;
         this.historyTable = identifier(c, "history-table");
+        this.indexTablePrefix = identifier(c, "index-table-prefix");
+        this.createSchema = c.getBoolean("create-schema");
         this.maxIdLength = maxIdLength;
         this.maxStateBytes = c.getBytes("max-state-bytes");
         this.url = c.getString("url");
@@ -167,6 +177,7 @@ public final class JdbcStateStore implements StateStore {
 
     @Override
     public CompletionStage<Long> save(String type, String id, long expectedRevision, byte[] state) {
+        if (indexes.containsKey(type)) return commit(type, id, expectedRevision, Commit.state(state));
         return CompletableFuture.supplyAsync(() -> {
             Timestamp now = Timestamp.from(Instant.now());
             try (Connection c = connect()) {
@@ -335,7 +346,8 @@ public final class JdbcStateStore implements StateStore {
 
     @Override
     public CompletionStage<Long> commit(String type, String id, long expectedRevision, Commit cm) {
-        if (cm.plain() && historyKeep == 0) {   // with history, the version goes in the same transaction
+        // With history or indexed fields, those go in the same transaction as the state.
+        if (cm.plain() && historyKeep == 0 && !indexes.containsKey(type)) {
             return cm.state() == null ? CompletableFuture.completedFuture(expectedRevision) : save(type, id, expectedRevision, cm.state());
         }
         return async("commit " + type + "/" + id, c -> {
@@ -361,6 +373,8 @@ public final class JdbcStateStore implements StateStore {
                     if (rows != 1) throw new StaleRevisionException(type, id, expectedRevision);
                     written = expectedRevision + 1;
                     if (historyKeep > 0) keepVersion(c, type, id, written, cm, now);
+                    IndexTable ix = indexes.get(type);
+                    if (ix != null) writeIndex(c, ix, id, cm.state());
                 } else if (expectedRevision > 0) {
                     // No new state, but still fence: only the current owner may commit.
                     try (var ps = prepare(c, "SELECT revision FROM " + table + " WHERE entity_type = ? AND entity_id = ?", type, id);
@@ -540,6 +554,212 @@ public final class JdbcStateStore implements StateStore {
                 throw new StrataException("Can't list " + type + " entities", e);
             }
         }, io);
+    }
+
+    // ---- indexed fields (@Indexed) ----
+
+    @Override
+    public void index(Index index) {
+        String t = shortName(indexTablePrefix + index.type().toLowerCase().replace('-', '_'));
+        List<String> columns = new ArrayList<>();
+        for (Index.Field f : index.fields()) {
+            columns.add(shortName("f_" + f.name().toLowerCase().replaceAll("[^a-z0-9_]", "_") + "_" + f.kind().name().toLowerCase()));
+        }
+        IndexTable ix = new IndexTable(index, t, List.copyOf(columns));
+        if (createSchema) {
+            boolean changed = false;
+            if (!tableExists(t)) {
+                create(t, c -> "CREATE TABLE IF NOT EXISTS " + t + " (entity_id VARCHAR(" + maxIdLength + ") NOT NULL PRIMARY KEY)");
+                changed = true;
+            }
+            for (int i = 0; i < columns.size(); i++) {
+                String col = columns.get(i);
+                if (columnExists(t, col)) continue;
+                Index.Kind kind = index.fields().get(i).kind();
+                try (Connection c = connect(); var st = c.createStatement()) {
+                    st.setQueryTimeout(timeoutSeconds);
+                    st.execute("ALTER TABLE " + t + " ADD COLUMN " + col + " " + sqlType(c, kind));
+                } catch (SQLException e) {
+                    if (!columnExists(t, col)) throw new StrataException("Can't add column " + col + " to " + t + " at " + url, e);
+                }
+                String name = shortName(t + "_" + col);
+                try (Connection c = connect(); var st = c.createStatement()) {
+                    st.setQueryTimeout(timeoutSeconds);
+                    st.execute("CREATE INDEX IF NOT EXISTS " + name + " ON " + t + " (" + col + ")");
+                } catch (SQLException e) {
+                    // Another node starting at the same time may have just created it; queries work either way, only slower.
+                    System.getLogger(JdbcStateStore.class.getName()).log(System.Logger.Level.WARNING,
+                            "Couldn't create index " + name + " on " + t + ": " + e.getMessage());
+                }
+                changed = true;
+            }
+            // A new table or column: fill it in for state stored before.
+            if (changed) rebuild(ix);
+        }
+        indexes.put(index.type(), ix);
+    }
+
+    private boolean columnExists(String t, String col) {
+        try (Connection c = connect(); var st = c.createStatement()) {
+            st.setQueryTimeout(timeoutSeconds);
+            st.executeQuery("SELECT " + col + " FROM " + t + " WHERE 1 = 0").close();
+            return true;
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    /** An identifier of at most 63 characters (PostgreSQL's limit): long ones keep a prefix and a hash. */
+    private static String shortName(String name) {
+        if (name.length() <= 63) return name;
+        return name.substring(0, 54) + "_" + String.format("%08x", name.hashCode());
+    }
+
+    private static String sqlType(Connection c, Index.Kind k) throws SQLException {
+        String db = c.getMetaData().getDatabaseProductName().toLowerCase();
+        return switch (k) {
+            case TEXT -> "VARCHAR";
+            case LONG -> "BIGINT";
+            case DOUBLE -> "DOUBLE PRECISION";
+            // Exact, any scale: PostgreSQL's NUMERIC; H2's NUMERIC without a scale has none, so DECFLOAT.
+            case DECIMAL -> db.contains("h2") ? "DECFLOAT" : "NUMERIC";
+            case BOOLEAN -> "BOOLEAN";
+            case TIME -> "TIMESTAMP WITH TIME ZONE";
+            case DATE -> "DATE";
+        };
+    }
+
+    private static void bind(PreparedStatement ps, int i, Index.Kind k, Object v) throws SQLException {
+        if (v == null) {
+            ps.setNull(i, switch (k) {
+                case TEXT -> java.sql.Types.VARCHAR;
+                case LONG -> java.sql.Types.BIGINT;
+                case DOUBLE -> java.sql.Types.DOUBLE;
+                case DECIMAL -> java.sql.Types.NUMERIC;
+                case BOOLEAN -> java.sql.Types.BOOLEAN;
+                case TIME -> java.sql.Types.TIMESTAMP_WITH_TIMEZONE;
+                case DATE -> java.sql.Types.DATE;
+            });
+            return;
+        }
+        switch (k) {
+            case TEXT -> ps.setString(i, (String) v);
+            case LONG -> ps.setLong(i, (Long) v);
+            case DOUBLE -> ps.setDouble(i, (Double) v);
+            case DECIMAL -> ps.setBigDecimal(i, (java.math.BigDecimal) v);
+            case BOOLEAN -> ps.setBoolean(i, (Boolean) v);
+            case TIME -> ps.setObject(i, java.time.OffsetDateTime.ofInstant((Instant) v, java.time.ZoneOffset.UTC));
+            case DATE -> ps.setObject(i, v);
+        }
+    }
+
+    /** This state's indexed values into the type's index table (inside the caller's transaction). */
+    private void writeIndex(Connection c, IndexTable ix, String id, byte[] state) throws SQLException {
+        java.util.Map<String, Object> values = ix.index().values().apply(state);
+        List<Index.Field> fields = ix.index().fields();
+        StringBuilder set = new StringBuilder();
+        for (String col : ix.columns()) set.append(set.isEmpty() ? "" : ", ").append(col).append(" = ?");
+        int rows;
+        try (PreparedStatement ps = c.prepareStatement("UPDATE " + ix.table() + " SET " + set + " WHERE entity_id = ?")) {
+            ps.setQueryTimeout(timeoutSeconds);
+            for (int i = 0; i < fields.size(); i++) bind(ps, i + 1, fields.get(i).kind(), values.get(fields.get(i).name()));
+            ps.setString(fields.size() + 1, id);
+            rows = ps.executeUpdate();
+        }
+        if (rows > 0) return;
+        String cols = String.join(", ", ix.columns());
+        String marks = "?" + ", ?".repeat(fields.size());
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + ix.table() + " (entity_id, " + cols + ") VALUES (" + marks + ")")) {
+            ps.setQueryTimeout(timeoutSeconds);
+            ps.setString(1, id);
+            for (int i = 0; i < fields.size(); i++) bind(ps, i + 2, fields.get(i).kind(), values.get(fields.get(i).name()));
+            ps.executeUpdate();
+        }
+    }
+
+    /** Index every stored entity of the type, a page at a time; each page locks its rows so a commit can't interleave. */
+    private void rebuild(IndexTable ix) {
+        String after = null;
+        while (true) {
+            final String from = after;
+            String last = this.<String>async("index stored " + ix.index().type() + " entities", c -> {
+                c.setAutoCommit(false);
+                try {
+                    String sql = "SELECT entity_id, state FROM " + table + " WHERE entity_type = ?" + (from == null ? "" : " AND entity_id > ?")
+                            + " ORDER BY entity_id FETCH FIRST 500 ROWS ONLY FOR UPDATE";
+                    String lastId = null;
+                    try (var ps = from == null ? prepare(c, sql, ix.index().type()) : prepare(c, sql, ix.index().type(), from);
+                         ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            lastId = rs.getString(1);
+                            writeIndex(c, ix, lastId, rs.getBytes(2));
+                        }
+                    }
+                    c.commit();
+                    return lastId;
+                } catch (SQLException | RuntimeException e) {
+                    c.rollback();
+                    throw e;
+                }
+            }).toCompletableFuture().join();
+            if (last == null) return;
+            after = last;
+        }
+    }
+
+    @Override
+    public CompletionStage<List<Found>> query(String type, IndexQuery q) {
+        IndexTable ix = indexes.get(type);
+        if (ix == null) return CompletableFuture.failedFuture(new IllegalArgumentException(type + " has no indexed fields"));
+        List<Index.Field> fields = ix.index().fields();
+        StringBuilder sql = new StringBuilder("SELECT s.entity_id, s.revision, s.state FROM " + ix.table() + " i JOIN " + table
+                + " s ON s.entity_type = ? AND s.entity_id = i.entity_id WHERE 1 = 1");
+        record Arg(Index.Kind kind, Object value) {}
+        List<Arg> args = new ArrayList<>();
+        for (IndexQuery.Condition w : q.where()) {
+            int f = fieldIndex(fields, w.field(), type);
+            String col = "i." + ix.columns().get(f);
+            Index.Kind k = fields.get(f).kind();
+            switch (w.op()) {
+                case EQ -> { if (w.value() == null) sql.append(" AND ").append(col).append(" IS NULL"); else { sql.append(" AND ").append(col).append(" = ?"); args.add(new Arg(k, w.value())); } }
+                case NE -> { if (w.value() == null) sql.append(" AND ").append(col).append(" IS NOT NULL"); else { sql.append(" AND ").append(col).append(" <> ?"); args.add(new Arg(k, w.value())); } }
+                case LT -> { sql.append(" AND ").append(col).append(" < ?"); args.add(new Arg(k, w.value())); }
+                case LE -> { sql.append(" AND ").append(col).append(" <= ?"); args.add(new Arg(k, w.value())); }
+                case GT -> { sql.append(" AND ").append(col).append(" > ?"); args.add(new Arg(k, w.value())); }
+                case GE -> { sql.append(" AND ").append(col).append(" >= ?"); args.add(new Arg(k, w.value())); }
+                case IN -> {
+                    List<?> vs = (List<?>) w.value();
+                    if (vs.isEmpty()) { sql.append(" AND 1 = 0"); break; }
+                    sql.append(" AND ").append(col).append(" IN (?").append(", ?".repeat(vs.size() - 1)).append(")");
+                    for (Object v : vs) args.add(new Arg(k, v));
+                }
+            }
+        }
+        sql.append(" ORDER BY ");
+        if (q.orderBy() != null) {
+            sql.append("i.").append(ix.columns().get(fieldIndex(fields, q.orderBy(), type))).append(q.descending() ? " DESC" : " ASC").append(" NULLS LAST, ");
+        }
+        sql.append("i.entity_id OFFSET ? ROWS FETCH FIRST ? ROWS ONLY");
+        return async("query " + type, c -> {
+            try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+                ps.setQueryTimeout(timeoutSeconds);
+                int n = 1;
+                ps.setString(n++, type);
+                for (Arg a : args) bind(ps, n++, a.kind(), a.value());
+                ps.setInt(n++, q.offset());
+                ps.setInt(n, q.limit());
+                List<Found> out = new ArrayList<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) out.add(new Found(rs.getString(1), rs.getLong(2), rs.getBytes(3)));
+                }
+                return out;
+            }
+        });
+    }
+
+    private static int fieldIndex(List<Index.Field> fields, String name, String type) {
+        for (int i = 0; i < fields.size(); i++) if (fields.get(i).name().equals(name)) return i;
+        throw new IllegalArgumentException(type + " has no indexed field " + name);
     }
 
     private static boolean isDuplicateKey(SQLException e) {

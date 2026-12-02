@@ -1,0 +1,67 @@
+---
+title: Queries
+description: Find entities by their fields, always current, with @Indexed.
+---
+
+Each entity is addressed by its id. To find entities by what's in them ("open tickets for
+billing, soonest first"), mark the fields to search by `@Indexed` and query them:
+
+```java
+@Entity
+public class Ticket {
+    @Indexed Status status;
+    @Indexed String team;
+    @Indexed Instant due;
+    String title;               // not indexed: can't be searched, costs nothing
+    ...
+}
+```
+
+```java
+List<Query.Match<Ticket>> open = runtime.query(Ticket.class)
+        .where("team", "billing")
+        .where("status", Status.OPEN)
+        .where("due", "<", Instant.now().plus(Duration.ofDays(1)))
+        .orderBy("due")
+        .limit(50)
+        .list().toCompletableFuture().join();
+
+for (var m : open) System.out.println(m.id() + " " + m.state().title());
+```
+
+## Always current
+
+When a command commits, the store writes its indexed values **in the same transaction** as the
+state. So a query sees every command that has already replied, unlike read models that are built
+afterwards and lag behind. Queries go to the database, not to the nodes: they don't load or wake
+the entities they find.
+
+## What you can ask
+
+| | |
+|---|---|
+| `where(field, value)` | equals; `where(field, null)` finds fields that are null |
+| `where(field, op, value)` | `=` `!=` `<` `<=` `>` `>=`; comparisons never match a null field |
+| `whereIn(field, values)` | equals one of them |
+| `orderBy(field)` / `orderByDescending(field)` | then by id, so pages are stable; nulls last |
+| `limit(n)` / `offset(n)` | a page; without a limit, `strata.query.default-limit` (100), at most `strata.query.max-limit` (1000) |
+
+Every condition must hold. Each result has the entity's id, its revision and its state.
+
+Indexable field types: strings, enums, UUIDs, booleans, numbers, `BigDecimal`, `Instant`,
+`OffsetDateTime`, `ZonedDateTime` and `LocalDate`. A field of any other type marked `@Indexed`
+is a compile error. Only persistent entities can have indexed fields.
+
+## How it's stored
+
+With the JDBC store, each type with indexed fields gets one table (`strata_index_<type>`, see
+`strata.store.jdbc.index-table-prefix`) with a column and a database index per field. Marking
+another field `@Indexed` adds a column when the node starts, and fills it in for entities stored
+before. Types without indexed fields get nothing. The memory store reads the values from the
+state on each query, which is fine for tests.
+
+## What it's not for
+
+Queries search one entity type by its own fields. Joins across types, totals and reports belong
+in a projection: a table of your own, or a warehouse, fed from your entities. For a short list an
+entity owns ("this customer's orders"), keep the ids in the owning entity instead.

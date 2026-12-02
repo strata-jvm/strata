@@ -26,7 +26,7 @@ export default defineConfig({
               {
                 label: 'How Strata works',
                 items: ['concepts/architecture', 'concepts/entities', 'concepts/the-seal', 'concepts/durable-invocations', 'concepts/other-entities',
-                  'concepts/timers', 'concepts/upgrades', 'concepts/clusters'],
+                  'concepts/timers', 'concepts/queries', 'concepts/upgrades', 'concepts/clusters'],
               },
             ],
           },
