@@ -35,6 +35,8 @@ import java.util.concurrent.CompletionStage;
  * GET  /types/{type}/entities/{id}             state, revision, whether it is in memory
  * GET  /types/{type}/entities/{id}/history     past versions, newest first (strata.store.history.keep)
  * POST /types/{type}/entities/{id}/{command}   run a command (JSON argument → JSON result)
+ * GET  /types/{type}/count?by=&limit=        how many are stored and live; by an indexed field, how many per value
+ * GET  /timers?type=&id=&limit=                timers not yet fired, soonest first
  * GET  /events?after=&limit=&type=&id=         recent events on this node
  * GET  /metrics                                Prometheus text format
  * GET  /health/live, /health/ready             probes (no token): process up / joined its cluster
@@ -91,6 +93,8 @@ public final class ManagementApi {
             if (get && seg.equals(List.of("cluster"))) return cluster();
             if (get && seg.equals(List.of("types"))) return done(ok(types()));
             if (get && seg.equals(List.of("events"))) return done(ok(events(query)));
+            if (get && seg.equals(List.of("timers"))) return timers(query);
+            if (get && seg.size() == 3 && seg.get(0).equals("types") && seg.get(2).equals("count")) return count(type(seg.get(1)), query);
             if (get && seg.equals(List.of("metrics"))) {
                 return done(new Response(200, PROMETHEUS, runtime.introspection().observability().metrics().render().getBytes(StandardCharsets.UTF_8)));
             }
@@ -148,6 +152,9 @@ public final class ManagementApi {
             o.put("stateType", t.stateType().getName());
             o.set("stateSchema", json.valueToTree(codec.schema(t.stateType(), depth)));
             o.put("live", runtime.introspection().observability().live(t.name()).size());
+            ArrayNode indexed = o.putArray("indexed");
+            t.indexes().forEach((name, javaType) -> indexed.addObject().put("name", name)
+                    .put("kind", io.strata.spi.Index.Kind.of(javaType).name().toLowerCase()));
             ArrayNode cmds = o.putArray("commands");
             for (var c : t.commands().values()) {
                 ObjectNode co = cmds.addObject();
@@ -205,6 +212,56 @@ public final class ManagementApi {
             out.set("items", items);
             out.put("next", page.size() == limit ? page.getLast() : null);
             return ok(out);
+        }).exceptionally(err -> error(RouteTable.status(err), RouteTable.message(err)));
+    }
+
+    /** How many entities of a type are stored and live; with ?by=field (an indexed field), how many have each value. */
+    private CompletionStage<Response> count(EntityType<?> type, Map<String, String> query) {
+        var store = runtime.introspection().store();
+        String by = query.get("by");
+        if (by != null && !type.indexes().containsKey(by)) {
+            throw new IllegalArgumentException(type.name() + " has no indexed field \"" + by + "\"");
+        }
+        CompletionStage<List<io.strata.spi.IndexQuery.Group>> groups = by == null
+                ? CompletableFuture.completedFuture(null) : store.countBy(type.name(), by, limit(query));
+        return store.count(type.name()).thenCombine(groups, (stored, gs) -> {
+            ObjectNode o = json.createObjectNode();
+            o.put("type", type.name());
+            if (stored >= 0) o.put("stored", stored); else o.putNull("stored");
+            o.put("live", runtime.introspection().observability().live(type.name()).size());
+            if (gs != null) {
+                o.put("by", by);
+                ArrayNode items = o.putArray("groups");
+                for (var g : gs) {
+                    ObjectNode go = items.addObject();
+                    if (g.value() == null) go.putNull("value"); else go.put("value", String.valueOf(g.value()));
+                    go.put("count", g.count());
+                }
+            }
+            return ok(o);
+        }).exceptionally(err -> error(RouteTable.status(err), RouteTable.message(err)));
+    }
+
+    /** Timers not yet fired, soonest first: of one type (?type=, and entity ?id=) or of every type. */
+    private CompletionStage<Response> timers(Map<String, String> query) {
+        int limit = limit(query);
+        var store = runtime.introspection().store();
+        List<String> names = query.containsKey("type") ? List.of(type(query.get("type")).name())
+                : runtime.types().stream().map(EntityType::name).toList();
+        String id = query.get("id");
+        List<CompletableFuture<List<io.strata.spi.Timer>>> each = names.stream()
+                .map(n -> store.timers(n, id, limit).toCompletableFuture()).toList();
+        return CompletableFuture.allOf(each.toArray(CompletableFuture[]::new)).thenApply(x -> {
+            List<io.strata.spi.Timer> all = new ArrayList<>();
+            each.forEach(f -> all.addAll(f.join()));
+            all.sort(java.util.Comparator.comparing(io.strata.spi.Timer::due).thenComparing(io.strata.spi.Timer::id));
+            ObjectNode o = json.createObjectNode();
+            ArrayNode items = o.putArray("items");
+            for (var t : all.subList(0, Math.min(limit, all.size()))) {
+                items.addObject().put("id", t.id()).put("type", t.type()).put("entityId", t.entityId())
+                        .put("command", t.command()).put("due", t.due().toString());
+            }
+            return ok(o);
         }).exceptionally(err -> error(RouteTable.status(err), RouteTable.message(err)));
     }
 

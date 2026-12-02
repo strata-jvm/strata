@@ -169,6 +169,26 @@ class IndexContractTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"memory", "h2", "postgres"})
+    void countsByAnIndexedField(String db) throws Exception {
+        withStore(db, (store, codec) -> {
+            store.index(Index.of(type(true), codec));
+            assertEquals(0L, join(store.count("doc")));
+            save(store, codec, "a", 0, new Doc(Status.OPEN, "acme/finance", T, "1", 1, true));
+            save(store, codec, "b", 0, new Doc(Status.OPEN, "acme/tech", T, "2", 2, false));
+            save(store, codec, "c", 0, new Doc(Status.CLOSED, "acme/finance", T, "3", 3, false));
+            save(store, codec, "d", 0, new Doc(Status.OPEN, null, T, "4", 4, false));
+            assertEquals(4L, join(store.count("doc")));
+            assertEquals(List.of(new IndexQuery.Group("OPEN", 3), new IndexQuery.Group("CLOSED", 1)), join(store.countBy("doc", "status", 10)),
+                    "largest first");
+            assertEquals(List.of(new IndexQuery.Group("acme/finance", 2), new IndexQuery.Group("acme/tech", 1), new IndexQuery.Group(null, 1)),
+                    join(store.countBy("doc", "org", 10)), "ties by value, none last");
+            assertEquals(List.of(new IndexQuery.Group(false, 3)), join(store.countBy("doc", "urgent", 1)), "at most limit");
+            assertThrows(CompletionException.class, () -> join(store.countBy("doc", "note", 10)), "not indexed");
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "h2", "postgres"})
     void stateOfAnOlderShapeIsIndexedAfterItsMigration(String db) throws Exception {
         withStore(db, (store, codec) -> {
             // Version 1 called the field "team"; version 2 calls it "org".

@@ -46,6 +46,12 @@ pub enum Endpoint {
     History { entity_type: String, id: String, limit: Option<u32> },
     #[serde(rename_all = "camelCase")]
     Events { after: Option<u64>, entity_type: Option<String>, id: Option<String>, limit: Option<u32> },
+    /// How many are stored and live; with `by` (an indexed field), how many have each value.
+    #[serde(rename_all = "camelCase")]
+    Count { entity_type: String, by: Option<String>, limit: Option<u32> },
+    /// Timers not yet fired, soonest first; of every type unless `entity_type` is given.
+    #[serde(rename_all = "camelCase")]
+    Timers { entity_type: Option<String>, id: Option<String>, limit: Option<u32> },
     Metrics,
 }
 
@@ -147,6 +153,20 @@ impl Strata {
                 if let Some(l) = limit { q.push(("limit", l.to_string())); }
                 self.url(&["events"], &q)
             }
+            Endpoint::Count { entity_type, by, limit } => {
+                name("entity type", entity_type)?;
+                let mut q = vec![];
+                if let Some(b) = by { name("field", b)?; q.push(("by", b.clone())); }
+                if let Some(l) = limit { q.push(("limit", l.to_string())); }
+                self.url(&["types", entity_type, "count"], &q)
+            }
+            Endpoint::Timers { entity_type, id, limit } => {
+                let mut q = vec![];
+                if let Some(t) = entity_type { name("entity type", t)?; q.push(("type", t.clone())); }
+                if let Some(i) = id { name("entity id", i)?; q.push(("id", i.clone())); }
+                if let Some(l) = limit { q.push(("limit", l.to_string())); }
+                self.url(&["timers"], &q)
+            }
         })
     }
 
@@ -230,6 +250,12 @@ mod tests {
         assert!(s.endpoint_url(&Endpoint::Entity { entity_type: "".into(), id: "x".into() }).is_err());
         let u = s.endpoint_url(&Endpoint::History { entity_type: "cart".into(), id: "a/b".into(), limit: Some(5) }).unwrap();
         assert_eq!(u.as_str(), "http://localhost:8080/strata/types/cart/entities/a%2Fb/history?limit=5");
+        let u = s.endpoint_url(&Endpoint::Count { entity_type: "order".into(), by: Some("status".into()), limit: None }).unwrap();
+        assert_eq!(u.as_str(), "http://localhost:8080/strata/types/order/count?by=status");
+        let u = s.endpoint_url(&Endpoint::Timers { entity_type: None, id: None, limit: Some(10) }).unwrap();
+        assert_eq!(u.as_str(), "http://localhost:8080/strata/timers?limit=10");
+        let e: Endpoint = serde_json::from_str(r#"{"kind":"count","entityType":"order","by":null,"limit":null}"#).unwrap();
+        assert_eq!(s.endpoint_url(&e).unwrap().as_str(), "http://localhost:8080/strata/types/order/count");
         // The shape Stratum's UI sends.
         let e: Endpoint = serde_json::from_str(r#"{"kind":"history","entityType":"cart","id":"x","limit":null}"#).unwrap();
         assert_eq!(s.endpoint_url(&e).unwrap().as_str(), "http://localhost:8080/strata/types/cart/entities/x/history");

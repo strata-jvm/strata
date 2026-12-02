@@ -73,6 +73,15 @@ public interface StateStore extends AutoCloseable {
     /** Stored entities of {@code type} matching {@code q}, in its order. The type must have been {@link #index indexed}. */
     default CompletionStage<List<Found>> query(String type, IndexQuery q) { return unsupported("query indexed fields"); }
 
+    /**
+     * Stored entities of an indexed type by the value of one indexed field: the largest groups
+     * first (then by value), at most {@code limit}. For management tools.
+     */
+    default CompletionStage<List<IndexQuery.Group>> countBy(String type, String field, int limit) { return unsupported("query indexed fields"); }
+
+    /** How many entities of {@code type} are stored, or -1 if this store can't count. For management tools. */
+    default CompletionStage<Long> count(String type) { return java.util.concurrent.CompletableFuture.completedFuture(-1L); }
+
     // ---- leases (one holder at a time; used to decide which side of a split cluster stays up) ----
 
     /**

@@ -4,6 +4,7 @@ import io.strata.Ctx;
 import io.strata.Entities;
 import io.strata.annotation.Command;
 import io.strata.annotation.Entity;
+import io.strata.annotation.Indexed;
 import io.strata.annotation.Inject;
 import io.strata.annotation.Query;
 
@@ -24,7 +25,7 @@ public class Order {
 
     public enum Status { NEW, AWAITING_PAYMENT, PAID, EXPIRED }
 
-    private Status status = Status.NEW;
+    @Indexed private Status status = Status.NEW;   // queryable: runtime.query(Order.class).where("status", ...)
     private List<Line> lines = new ArrayList<>();
     private long total;
     private Instant placedAt;

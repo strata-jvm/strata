@@ -128,6 +128,28 @@ public final class InMemoryStateStore implements StateStore {
     public void index(Index index) { indexes.put(index.type(), index); }
 
     @Override
+    public CompletionStage<Long> count(String type) {
+        return CompletableFuture.completedFuture(data.keySet().stream().filter(k -> k.startsWith(type + "/")).count());
+    }
+
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public CompletionStage<List<IndexQuery.Group>> countBy(String type, String field, int limit) {
+        Index index = indexes.get(type);
+        if (index == null || index.fields().stream().noneMatch(f -> f.name().equals(field))) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException(type + " has no indexed field " + field));
+        }
+        java.util.Map<Object, Long> counts = new java.util.HashMap<>();
+        for (var e : data.entrySet()) {
+            if (e.getKey().startsWith(type + "/")) counts.merge(index.values().apply(e.getValue().state()).get(field), 1L, Long::sum);
+        }
+        java.util.Comparator<java.util.Map.Entry<Object, Long>> order = java.util.Map.Entry.<Object, Long>comparingByValue().reversed();
+        order = order.thenComparing(e -> (Comparable) e.getKey(), java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
+        return CompletableFuture.completedFuture(counts.entrySet().stream().sorted(order).limit(limit)
+                .map(e -> new IndexQuery.Group(e.getKey(), e.getValue())).toList());
+    }
+
+    @Override
     @SuppressWarnings({"unchecked", "rawtypes"})
     public CompletionStage<List<Found>> query(String type, IndexQuery q) {
         Index index = indexes.get(type);

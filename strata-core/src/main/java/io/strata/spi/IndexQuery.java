@@ -20,4 +20,7 @@ public record IndexQuery(List<Condition> where, String orderBy, boolean descendi
     public enum Op { EQ, NE, LT, LE, GT, GE, IN }
 
     public record Condition(String field, Op op, Object value) {}
+
+    /** How many stored entities have {@code value} (normalized; may be null) in a field. */
+    public record Group(Object value, long count) {}
 }

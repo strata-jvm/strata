@@ -757,6 +757,49 @@ public final class JdbcStateStore implements StateStore {
         });
     }
 
+    @Override
+    public CompletionStage<List<IndexQuery.Group>> countBy(String type, String field, int limit) {
+        IndexTable ix = indexes.get(type);
+        if (ix == null) return CompletableFuture.failedFuture(new IllegalArgumentException(type + " has no indexed fields"));
+        int f;
+        try { f = fieldIndex(ix.index().fields(), field, type); } catch (IllegalArgumentException e) { return CompletableFuture.failedFuture(e); }
+        String col = ix.columns().get(f);
+        Index.Kind kind = ix.index().fields().get(f).kind();
+        return async("count " + type + " by " + field, c -> {
+            try (var ps = prepare(c, "SELECT " + col + ", COUNT(*) FROM " + ix.table() + " GROUP BY " + col
+                    + " ORDER BY COUNT(*) DESC, " + col + " NULLS LAST FETCH FIRST " + Math.max(1, limit) + " ROWS ONLY");
+                 ResultSet rs = ps.executeQuery()) {
+                List<IndexQuery.Group> out = new ArrayList<>();
+                while (rs.next()) out.add(new IndexQuery.Group(read(rs, 1, kind), rs.getLong(2)));
+                return out;
+            }
+        });
+    }
+
+    /** An indexed column's value as its kind's Java type (see Index.Kind). */
+    private static Object read(ResultSet rs, int i, Index.Kind k) throws SQLException {
+        Object v = switch (k) {
+            case TEXT -> rs.getString(i);
+            case LONG -> rs.getLong(i);
+            case DOUBLE -> rs.getDouble(i);
+            case DECIMAL -> rs.getBigDecimal(i);
+            case BOOLEAN -> rs.getBoolean(i);
+            case TIME -> { var t = rs.getObject(i, java.time.OffsetDateTime.class); yield t == null ? null : t.toInstant(); }
+            case DATE -> rs.getObject(i, java.time.LocalDate.class);
+        };
+        return rs.wasNull() ? null : v;
+    }
+
+    @Override
+    public CompletionStage<Long> count(String type) {
+        return async("count " + type, c -> {
+            try (var ps = prepare(c, "SELECT COUNT(*) FROM " + table + " WHERE entity_type = ?", type); ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        });
+    }
+
     private static int fieldIndex(List<Index.Field> fields, String name, String type) {
         for (int i = 0; i < fields.size(); i++) if (fields.get(i).name().equals(name)) return i;
         throw new IllegalArgumentException(type + " has no indexed field " + name);

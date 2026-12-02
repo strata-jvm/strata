@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -139,6 +140,18 @@ class ManagementApiTest {
         }
         try (var strata = start(Map.of("strata.management.enabled", false))) {
             assertEquals(404, call(strata, "GET", "/strata/info", null, null).statusCode());
+        }
+    }
+
+    @Test
+    void countsStoredAndLiveEntities() throws Exception {
+        try (var strata = start(Map.of())) {
+            for (String id : List.of("c1", "c2")) assertEquals(200, call(strata, "POST", "/strata/types/counter/entities/" + id + "/add", "1", null).statusCode());
+            JsonNode c = get(strata, "/strata/types/counter/count");
+            assertEquals(2, c.get("stored").asInt());
+            assertEquals(2, c.get("live").asInt());
+            assertEquals(400, call(strata, "GET", "/strata/types/counter/count?by=count", null, null).statusCode(), "count isn't indexed");
+            assertEquals(0, get(strata, "/strata/timers").get("items").size());
         }
     }
 

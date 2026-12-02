@@ -11,11 +11,13 @@ to make it read-only.
 |---|---|
 | `GET /strata/info` | Node, version, store, uptime |
 | `GET /strata/cluster` | Members, leader, oldest node, entities per type per node, TLS, split-brain strategy and lease holder ([below](#the-cluster)) |
-| `GET /strata/types` | Entity types, commands with parameter and result schemas, routes |
+| `GET /strata/types` | Entity types, commands with parameter and result schemas, routes, [indexed fields](../../concepts/queries/) |
+| `GET /strata/types/{type}/count?by=&limit=` | How many are stored and in memory; with `by` (an indexed field), how many have each value, largest groups first |
 | `GET /strata/types/{type}/entities?after=&limit=` | Stored and in-memory entities, paged by id |
 | `GET /strata/types/{type}/entities/{id}` | State, revision, whether it's in memory |
 | `GET /strata/types/{type}/entities/{id}/history?limit=` | Past versions, newest first: revision, time, command, state. Empty unless `strata.store.history.keep` is set |
 | `POST /strata/types/{type}/entities/{id}/{command}` | Run a command (JSON in, JSON out); honours `Idempotency-Key` |
+| `GET /strata/timers?type=&id=&limit=` | Timers not yet fired, soonest first: id, entity, command, due. All types unless `type` is given |
 | `GET /strata/events?after=&type=&id=` | Recent events on this node; `type=cluster` for nodes joining, unreachable, reachable, downed, removed |
 | `GET /strata/metrics` | Prometheus text: commands by outcome, latency, commits, live entities, resumed and stalled |
 | `GET /strata/health/live`, `/strata/health/ready` | Probes, no token needed. `live` answers 503 once the node has been removed from its cluster, so it's restarted and joins again |

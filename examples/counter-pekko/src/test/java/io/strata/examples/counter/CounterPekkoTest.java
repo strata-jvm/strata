@@ -18,10 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class CounterPekkoTest {
     @TempDir Path dir;
-    HttpClient http = HttpClient.newHttpClient();
+    HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build(); // see ShopTest
 
     StrataRuntime start() {
-        http = HttpClient.newHttpClient(); // a new node may reuse the old one's port
+        http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build(); // a new node may reuse the old one's port
         return Strata.start(ConfigFactory.parseMap(Map.of(
                 "strata.http.port", 0,
                 "strata.pekko.system.pekko.remote.artery.canonical.port", 0,

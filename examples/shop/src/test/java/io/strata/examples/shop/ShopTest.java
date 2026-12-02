@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ShopTest {
     @TempDir Path dir;
     final List<String> mails = new CopyOnWriteArrayList<>();
-    final HttpClient http = HttpClient.newHttpClient();
+    // HTTP/1.1: the JDK client's HTTP/2 upgrade on a plain connection is occasionally reset by the server.
+    final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
     /** The app as it runs (discovered @Provides services), with a short payment window and a mailer we can read. */
     StrataRuntime start() {
@@ -96,6 +97,32 @@ class ShopTest {
             assertEquals(receipt, post(port, "/orders/h1/pay", "\"4242-4242\"", "pay-h1"), "a retried payment returns the same receipt");
             assertEquals(1, mails.size(), "and charges and mails once");
             assertTrue(get(port, "/orders/h1/summary").contains("1600 cents"));
+        }
+    }
+
+    @Test
+    void ordersByStatusAndTheirTimers() throws Exception {
+        try (var shop = start()) {
+            int port = PekkoHttpExtension.boundAddress(shop).getPort();
+            await(StockClient.of(shop, "tea").restock(10));
+            await(OrderClient.of(shop, "s1").place(List.of(new Order.Line("tea", 1))));
+            await(OrderClient.of(shop, "s2").place(List.of(new Order.Line("tea", 1))));
+            await(OrderClient.of(shop, "s3").place(List.of(new Order.Line("tea", 1))));
+            await(OrderClient.of(shop, "s3").pay("4242-4242"));
+
+            // A query over the indexed status.
+            var waiting = await(shop.query(Order.class).where("status", Order.Status.AWAITING_PAYMENT).list());
+            assertEquals(List.of("s1", "s2"), waiting.stream().map(m -> m.id()).toList());
+
+            // The management API's counts and timers, as Stratum's overview reads them.
+            String count = get(port, "/strata/types/order/count?by=status");
+            assertTrue(count.contains("\"stored\":3"), count);
+            assertTrue(count.contains("{\"value\":\"AWAITING_PAYMENT\",\"count\":2}"), count);
+            assertTrue(count.contains("{\"value\":\"PAID\",\"count\":1}"), count);
+            String timers = get(port, "/strata/timers?type=order");
+            assertTrue(timers.contains("\"entityId\":\"s1\"") && timers.contains("\"command\":\"expire\""), timers);
+            assertFalse(timers.contains("\"entityId\":\"s3\""), "paying cancelled s3's expiry: " + timers);
+            assertTrue(get(port, "/strata/types").contains("\"indexed\":[{\"name\":\"status\",\"kind\":\"text\"}]"));
         }
     }
 
