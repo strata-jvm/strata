@@ -42,10 +42,9 @@ Ideas that don't pass stay under "Ideas to weigh separately", not in the plan.
 
 ## Next, in order
 
-1. **Entity history: archive and flashback.** Keep the journal and earlier state versions instead
-   of deleting them at commit, with a retention setting. Gives: each entity's history in Stratum,
-   "what was this order at 10:42" (like Oracle's flashback query), and reverting an entity to an
-   earlier version. Also: interrupt and cancel a running command.
+1. **Entity history, the rest.** Past versions are kept (see Done); still to come: the History view
+   in Stratum, "what was this order at 10:42" (like Oracle's flashback query), reverting an entity
+   to an earlier version, and interrupting or cancelling a running command.
 2. **Messaging in and out (Kafka).** Events published reliably when a command commits (outbox),
    and commands driven from a topic with exactly-once processing. The biggest gap for
    microservices.
@@ -102,10 +101,10 @@ The model behind Strata, mapped onto Oracle's recovery architecture:
 | A row in a table | An entity's state: one row in `strata_state`, keyed by type and id |
 | Redo log | The journal (`strata_journal`): every service call's result, recorded as it happens |
 | Commit | New state, journal and the reply's idempotency entry in one database transaction |
-| Buffer cache | Entities in memory; passivation (`strata.pekko.passivation.idle-timeout`) is eviction |
+| Buffer cache | Entities in memory; passivation (`strata.entity.passivate-after`) is eviction |
 | Per-row change number | Each entity's revision: writes from a node that no longer owns it are refused |
 | Instance recovery | A crashed command resumes on another node and replays its journal |
-| Archived logs, flashback | Not yet: item 2 above |
+| Archived logs, flashback | Past versions with `strata.store.history.keep`; "as of" and revert still to come (item 1 above) |
 | `V$` views | The management API (`/strata/entities`, `/strata/events`, `/strata/cluster`) |
 
 Where Strata differs from Oracle and from Golem: it writes the full state on every commit and
